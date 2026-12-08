@@ -364,6 +364,60 @@ locals {
 
 Changing `REGIONS` from `us-east-1,us-west-2,eu-west-1` to `us-east-1,eu-west-1` changes no file in the repository, so `[HEAD^...HEAD]` does not select `app/us-west-2` and its infrastructure stays deployed. The same happens with a values file outside the repository. Destroy those components yourself.
 
+## Including dependents and dependencies
+
+A Git expression selects only the components that changed between the two references. Combine it with a [graph expression](/features/filter/graph) to also select the components they are related to:
+
+```bash
+# Find the changed components
+terragrunt find --filter '[main...HEAD]'
+
+# Find the changed components and everything that depends on them
+terragrunt find --filter '...[main...HEAD]'
+
+# Find the changed components and everything they depend on
+terragrunt find --filter '[main...HEAD]...'
+```
+
+e.g. a branch that modifies the `vpc` unit:
+
+<FileTree>
+
+- live
+  - **vpc** \<-- Matched by [main...HEAD] (terragrunt.hcl was modified)
+    - terragrunt.hcl (modified)
+  - **db** \<-- Matched by ...[main...HEAD] (depends on vpc)
+    - terragrunt.hcl (depends on: vpc)
+  - **app** \<-- Matched by ...[main...HEAD] (depends on vpc)
+    - terragrunt.hcl (depends on: vpc)
+  - **cache** \<-- Matched by ...[main...HEAD] (depends on vpc via db)
+    - terragrunt.hcl (depends on: db)
+
+</FileTree>
+
+`[main...HEAD]` selects only `vpc`. `...[main...HEAD]` also selects `db`, `app` and `cache`, which Terragrunt finds in the worktree generated for `HEAD`, so they run with their configuration at `HEAD`.
+
+Depth limits and the caret (`^`) operator work as they do with any other target. `1...[main...HEAD]` selects `vpc`, `db` and `app`, and `...^[main...HEAD]` selects `db`, `app` and `cache` without `vpc`.
+
+<Since version="v1.3.0">For the dependents of a unit the branch deletes, see [Deleted units](#deleted-units).</Since>
+
+### Choosing whether to include dependents
+
+A unit reads the outputs of its dependencies when it runs. When a change alters the outputs of `vpc`, the units that read them only get the new values once they run again:
+
+- With `[main...HEAD]`, `db`, `app` and `cache` keep the old values until a later change selects them, or until you run them yourself.
+- With `...[main...HEAD]`, they are planned or applied in the same run, after `vpc`.
+
+Including dependents makes each run larger, and a run fails when any unit it selects fails, including a dependent that has no changes to make. Without them, consider running the whole repository on a schedule to catch dependents that fall behind.
+
+<Aside type="note" title="Plans read the current outputs">
+
+`plan` reads the outputs of a dependency from its state, not from its plan. With `...[main...HEAD]`, the plan for `db` uses the outputs `vpc` has before the change, so it doesn't show what the new outputs will change. `apply` runs `vpc` first, so `db` reads the new outputs.
+
+A plan saved with [`--out-dir`](/reference/cli/commands/run#out-dir) keeps the outputs it was made with. Applying it after `vpc` changed its outputs fails with `Mismatch between input and plan variable value`, so plan and apply `db` again once `vpc` is applied.
+
+</Aside>
+
 ## Narrowing Git expressions
 
 Consider a branch that removes `"us-west-2"` and `"eu-west-1"` from `local.regions` in the `live` stack, and deletes the `staging/cache` unit. `[main...HEAD]` alone selects the three orphans in bold:
@@ -473,4 +527,6 @@ terragrunt find --filter '[main...HEAD]'
 ```
 
 The `--filter-affected` flag automatically detects your repository's default branch and compares it with `HEAD`.
+
+Like `[main...HEAD]`, it selects only the changed components. To also select their dependents or dependencies, write the Git expression with a graph expression, as described in [Including dependents and dependencies](#including-dependents-and-dependencies).
 
